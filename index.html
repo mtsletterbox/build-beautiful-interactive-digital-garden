@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>The Quiet Garden</title>
+<style>
+  :root {
+    --bg: #1c2b23;
+    --surface: rgba(255, 255, 255, 0.12);
+    --text: #f4f1e8;
+    --muted: rgba(244, 241, 232, 0.65);
+    --accent: #ffd97d;
+    --border: rgba(255, 255, 255, 0.18);
+    --radius: 16px;
+    --font-display: "Georgia", "Times New Roman", serif;
+    --font-text: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: var(--font-text);
+    background: var(--bg);
+    color: var(--text);
+    touch-action: manipulation;
+  }
+  #garden { display: block; width: 100vw; height: 100dvh; cursor: crosshair; }
+
+  .title {
+    position: fixed; top: 20px; left: 24px;
+    pointer-events: none; user-select: none;
+  }
+  .title h1 {
+    font-family: var(--font-display);
+    font-weight: 400; font-size: clamp(20px, 3.5vw, 30px);
+    letter-spacing: 0.04em;
+    text-shadow: 0 2px 12px rgba(0,0,0,0.35);
+  }
+  .title p {
+    font-size: 13px; color: var(--muted); margin-top: 4px;
+    text-shadow: 0 1px 8px rgba(0,0,0,0.35);
+  }
+
+  .weather {
+    position: fixed; top: 20px; right: 20px;
+    display: flex; gap: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px; padding: 6px;
+    backdrop-filter: blur(12px);
+    box-shadow: 0 6px 24px rgba(0,0,0,0.25);
+  }
+  .weather button {
+    width: 46px; height: 46px; border-radius: 50%;
+    border: 1px solid transparent; background: transparent;
+    font-size: 21px; cursor: pointer; line-height: 1;
+    display: grid; place-items: center;
+    transition: background 0.25s ease, transform 0.15s ease;
+    color: var(--text);
+  }
+  .weather button:hover { background: rgba(255,255,255,0.12); }
+  .weather button:active { transform: scale(0.92); }
+  .weather button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .weather button.on { background: rgba(255, 217, 125, 0.28); border-color: rgba(255,217,125,0.5); }
+
+  .seeds {
+    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 8px; align-items: flex-end;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 8px 10px;
+    backdrop-filter: blur(12px);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+    max-width: calc(100vw - 24px);
+  }
+  .seed {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    width: 64px; padding: 8px 4px 6px;
+    border-radius: 12px; border: 1px solid transparent;
+    background: transparent; cursor: pointer; color: var(--text);
+    transition: background 0.25s ease;
+  }
+  .seed:hover { background: rgba(255,255,255,0.1); }
+  .seed:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .seed.on { background: rgba(255, 217, 125, 0.22); border-color: rgba(255,217,125,0.45); }
+  .seed svg { width: 30px; height: 30px; }
+  .seed span { font-size: 11px; color: var(--muted); }
+  .seed.on span { color: var(--text); }
+
+  .hint {
+    position: fixed; bottom: 96px; left: 50%; transform: translateX(-50%);
+    font-size: 13px; color: var(--muted);
+    text-shadow: 0 1px 8px rgba(0,0,0,0.4);
+    pointer-events: none; user-select: none;
+    transition: opacity 1.2s ease;
+  }
+  .hint.gone { opacity: 0; }
+
+  @media (max-width: 480px) {
+    .seed { width: 54px; }
+    .seed span { font-size: 10px; }
+    .title { top: 14px; left: 16px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="garden" aria-label="A digital garden. Tap the soil to plant."></canvas>
+
+<div class="title">
+  <h1>The Quiet Garden</h1>
+  <p id="subtitle">a gentle place, growing slowly</p>
+</div>
+
+<div class="weather" role="group" aria-label="Weather">
+  <button id="btn-sun" class="on" title="Sunny" aria-label="Sunny weather">&#9728;&#65039;</button>
+  <button id="btn-rain" title="Rain" aria-label="Rainy weather">&#127783;&#65039;</button>
+</div>
+
+<div class="hint" id="hint">tap the soil to plant a seed</div>
+
+<div class="seeds" role="toolbar" aria-label="Seeds" id="seedbar"></div>
+
+<script>
+(() => {
+const canvas = document.getElementById('garden');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1, soilY = 0;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  soilY = H * 0.74;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < 0.5 ? 2*t*t : 1 - Math.pow(-2*t+2, 2)/2;
+
+// ---------- Weather ----------
+let weatherTarget = 'sun';     // 'sun' | 'rain'
+let weatherBlend = 0;          // 0 = sun, 1 = rain
+const btnSun = document.getElementById('btn-sun');
+const btnRain = document.getElementById('btn-rain');
+const subtitle = document.getElementById('subtitle');
+
+function setWeather(w) {
+  weatherTarget = w;
+  btnSun.classList.toggle('on', w === 'sun');
+  btnRain.classList.toggle('on', w === 'rain');
+  subtitle.textContent = w === 'rain' ? 'soft rain, drinking deeply' : 'warm light, slow growth';
+}
+btnSun.addEventListener('click', () => setWeather('sun'));
+btnRain.addEventListener('click', () => setWeather('rain'));
+
+const SKY = {
+  sun:  { top: [126, 196, 214], mid: [214, 233, 205], bot: [247, 232, 193] },
+  rain: { top: [58, 74, 88],    mid: [96, 116, 122],  bot: [133, 146, 135] },
+};
+const rgb = c => `rgb(${c[0]|0},${c[1]|0},${c[2]|0})`;
+const mix = (a, b, t) => [lerp(a[0],b[0],t), lerp(a[1],b[1],t), lerp(a[2],b[2],t)];
+
+// ---------- Rain ----------
+const drops = [];
+function spawnDrop() {
+  drops.push({ x: rand(-40, W + 40), y: -20, v: rand(9, 15), len: rand(9, 18) });
+}
+
+// ---------- Butterflies ----------
+const butterflies = [];
+function spawnButterfly() {
+  const hue = rand(20, 60) * (Math.random() < 0.5 ? 1 : 6);
+  butterflies.push({
+    x: rand(W*0.1, W*0.9), y: rand(H*0.35, soilY - 30),
+    vx: rand(-0.6, 0.6), vy: rand(-0.3, 0.3),
+    t: rand(0, 100), hue, wing: 0
+  });
+}
+
+// ---------- Fireflies (dusk ambience during rain) ----------
+const fireflies = [];
+for (let i = 0; i < 14; i++) {
+  fireflies.push({ x: rand(0, 1), y: rand(0.3, 0.85), t: rand(0, 100), sp: rand(0.4, 1) });
+}
+
+// ---------- Grass tufts ----------
+const tufts = [];
+for (let i = 0; i < 90; i++) {
+  tufts.push({ x: rand(0, 1), h: rand(8, 26), lean: rand(-0.5, 0.5), ph: rand(0, 6.28),
+               shade: rand(0, 1) });
+}
+
+// ---------- Plants ----------
+const TYPES = {
+  poppy:   { name: 'Poppy',   grow: 0.9 },
+  tulip:   { name: 'Tulip',   grow: 0.85 },
+  daisy:   { name: 'Daisy',   grow: 1.0 },
+  fern:    { name: 'Fern',    grow: 0.8 },
+  mushroom:{ name: 'Mushroom',grow: 1.15 },
+  tree:    { name: 'Little Tree', grow: 0.45 },
+};
+const plants = [];
+
+function makePlant(type, x) {
+  const p = {
+    type, x, ph: rand(0, 6.28),
+    g: 0.02,
+    maxH: rand(0.85, 1.15) * (type === 'tree' ? H*0.28 : H*0.16),
+    petals: 5 + (Math.random()*4|0),
+    hue: type === 'tulip' ? [rand(0,30) + (Math.random()<0.5?330:0), 70, 60]
+       : type === 'poppy' ? [rand(340,360), 75, 58]
+       : type === 'daisy' ? [rand(40,55), 90, 88] : null,
+    lean: rand(-0.06, 0.06),
+  };
+  if (p.type === 'poppy' && p.hue[0] < 30) p.hue[0] += 340; // keep reds red
+  return p;
+}
+
+function plant(type, x) {
+  if (plants.length > 160) plants.shift();
+  plants.push(makePlant(type, x));
+  document.getElementById('hint').classList.add('gone');
+}
+
+// ---------- Seed palette ----------
+const ICONS = {
+  poppy: '<svg viewBox="0 0 32 32" fill="none" stroke="#f4f1e8" stroke-width="1.6"><path d="M16 30V16"/><path d="M16 24c-4-1-6-4-6-7"/><circle cx="16" cy="11" r="5" fill="#e05c5c" stroke="none"/><circle cx="16" cy="11" r="1.6" fill="#2b1f1f" stroke="none"/></svg>',
+  tulip: '<svg viewBox="0 0 32 32" fill="none" stroke="#f4f1e8" stroke-width="1.6"><path d="M16 30V14"/><path d="M10 6c0 5 2 8 6 8s6-3 6-8c-2 2-4 2.5-6 2.5S12 8 10 6z" fill="#e8a24a" stroke="none"/><path d="M16 22c-3-1-5-3-5-6"/></svg>',
+  daisy: '<svg viewBox="0 0 32 32" fill="none" stroke="#f4f1e8" stroke-width="1.6"><path d="M16 30V16"/><path d="M16 23c3-1 5-3 5-6"/><g fill="#f2ead2" stroke="none"><ellipse cx="16" cy="5" rx="2.4" ry="4.4"/><ellipse cx="16" cy="17" rx="2.4" ry="4.4"/><ellipse cx="10" cy="11" rx="4.4" ry="2.4"/><ellipse cx="22" cy="11" rx="4.4" ry="2.4"/><ellipse cx="11.5" cy="6.5" rx="2.2" ry="4" transform="rotate(-45 11.5 6.5)"/><ellipse cx="20.5" cy="6.5" rx="2.2" ry="4" transform="rotate(45 20.5 6.5)"/><ellipse cx="11.5" cy="15.5" rx="2.2" ry="4" transform="rotate(45 11.5 15.5)"/><ellipse cx="20.5" cy="15.5" rx="2.2" ry="4" transform="rotate(-45 20.5 15.5)"/></g><circle cx="16" cy="11" r="3.2" fill="#e8b64a" stroke="none"/></svg>',
+  fern:  '<svg viewBox="0 0 32 32" fill="none" stroke="#f4f1e8" stroke-width="1.6"><path d="M16 30C15 22 15 12 20 4"/><path d="M17 24c-4 1-7-1-8-4 4-1 7 0 8 4zM18 18c-4 0-6.5-2-7-5 4 0 6.5 1.5 7 5zM19 12c-3.5-.5-5.5-2.5-6-5.5 3.5.5 5.5 2 6 5.5zM17.5 25c3.5 1.5 7 .5 9-2-3.5-1.5-7-1-9 2zM18.8 19c3.5.8 6.8-.3 8.5-3.4-3.7-.8-6.8.3-8.5 3.4z" fill="#7fae7f" stroke="none"/></svg>',
+  mushroom:'<svg viewBox="0 0 32 32" fill="none" stroke="#f4f1e8" stroke-width="1.6"><path d="M14 30c-1-4-1-8 0-12M18 30c1-4 1-8 0-12"/><path d="M6 16c0-7 4.5-12 10-12s10 5 10 12c-6 2-14 2-20 0z" fill="#c96f5a" stroke="none"/><circle cx="12" cy="10" r="1.4" fill="#f2ead2" stroke="none"/><circle cx="19" cy="8" r="1.7" fill="#f2ead2" stroke="none"/><circle cx="16" cy="13" r="1.2" fill="#f2ead2" stroke="none"/></svg>',
+  tree:  '<svg viewBox="0 0 32 32" fill="none" stroke="#f4f1e8" stroke-width="1.6"><path d="M16 30V18"/><path d="M16 22c-2.5 0-4.5-1.5-5-4M16 24c2.5 0 4.5-1.5 5-4"/><circle cx="16" cy="10" r="7" fill="#6fa56f" stroke="none"/><circle cx="11" cy="13" r="4" fill="#7fb07f" stroke="none"/><circle cx="21" cy="12" r="4.4" fill="#639a63" stroke="none"/></svg>',
+};
+const seedbar = document.getElementById('seedbar');
+let selected = 'poppy';
+for (const [key, t] of Object.entries(TYPES)) {
+  const b = document.createElement('button');
+  b.className = 'seed' + (key === selected ? ' on' : '');
+  b.innerHTML = ICONS[key] + `<span>${t.name}</span>`;
+  b.setAttribute('aria-label', t.name + ' seed');
+  b.addEventListener('click', () => {
+    selected = key;
+    seedbar.querySelectorAll('.seed').forEach(s => s.classList.remove('on'));
+    b.classList.add('on');
+  });
+  seedbar.appendChild(b);
+}
+
+// ---------- Input ----------
+let lastTouch = 0;
+function plantAt(clientX, clientY) {
+  if (clientY < soilY - 30) return;
+  const x = Math.max(14, Math.min(W - 14, clientX));
+  plant(selected, x + rand(-4, 4));
+}
+canvas.addEventListener('pointerdown', e => plantAt(e.clientX, e.clientY));
+
+// ---------- Drawing ----------
+function drawSky(t) {
+  weatherBlend = lerp(weatherBlend, weatherTarget === 'rain' ? 1 : 0, 0.02);
+  const b = weatherBlend;
+  const g = ctx.createLinearGradient(0, 0, 0, soilY);
+  g.addColorStop(0, rgb(mix(SKY.sun.top, SKY.rain.top, b)));
+  g.addColorStop(0.6, rgb(mix(SKY.sun.mid, SKY.rain.mid, b)));
+  g.addColorStop(1, rgb(mix(SKY.sun.bot, SKY.rain.bot, b)));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, soilY);
+
+  // sun with soft halo
+  const sx = W * 0.78, sy = H * 0.16, r = Math.min(W, H) * 0.06;
+  ctx.globalAlpha = (1 - b) * 0.95;
+  const halo = ctx.createRadialGradient(sx, sy, r * 0.4, sx, sy, r * 4);
+  halo.addColorStop(0, 'rgba(255, 236, 170, 0.55)');
+  halo.addColorStop(1, 'rgba(255, 236, 170, 0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, W, soilY);
+  ctx.beginPath();
+  ctx.arc(sx, sy, r, 0, 6.29);
+  ctx.fillStyle = 'rgba(255, 246, 214, 0.95)';
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // clouds
+  drawClouds(t, b);
+}
+
+const clouds = [];
+for (let i = 0; i < 5; i++) {
+  clouds.push({ x: rand(0, 1), y: rand(0.06, 0.34), s: rand(0.6, 1.4), v: rand(0.00018, 0.0005) });
+}
+function drawClouds(t, b) {
+  for (const c of clouds) {
+    c.x += c.v * (0.4 + b * 2.2);
+    if (c.x > 1.25) c.x = -0.25;
+    const cx = c.x * W, cy = c.y * H, s = c.s * Math.min(W, H) * 0.055;
+    ctx.globalAlpha = 0.35 + b * 0.5;
+    ctx.fillStyle = b > 0.5 ? '#5a6a72' : '#fdfdfa';
+    ctx.beginPath();
+    ctx.arc(cx, cy, s, 0, 6.29);
+    ctx.arc(cx + s * 0.9, cy + s * 0.15, s * 0.75, 0, 6.29);
+    ctx.arc(cx - s * 0.9, cy + s * 0.2, s * 0.65, 0, 6.29);
+    ctx.arc(cx + s * 0.2, cy - s * 0.5, s * 0.7, 0, 6.29);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawSoil(t, b) {
+  const g = ctx.createLinearGradient(0, soilY, 0, H);
+  const wet = mix([122, 92, 66], [72, 56, 44], b);
+  const dark = mix([88, 64, 46], [52, 40, 32], b);
+  g.addColorStop(0, rgb(wet));
+  g.addColorStop(1, rgb(dark));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, soilY, W, H - soilY);
+
+  // gentle rolling top edge
+  ctx.beginPath();
+  ctx.moveTo(0, soilY);
+  for (let x = 0; x <= W; x += 24) {
+    ctx.lineTo(x, soilY + Math.sin(x * 0.02) * 4);
+  }
+  ctx.lineTo(W, soilY + 6); ctx.lineTo(W, soilY + 14); ctx.lineTo(0, soilY + 14);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fill();
+
+  // pebbles
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  for (let i = 0; i < 24; i++) {
+    const px = ((i * 137.5) % 100 / 100) * W;
+    const py = soilY + 18 + ((i * 61.8) % 100 / 100) * (H - soilY - 26);
+    ctx.beginPath(); ctx.ellipse(px, py, 3.5, 2.2, 0, 0, 6.29); ctx.fill();
+  }
+
+  // grass tufts
+  for (const tf of tufts) {
+    const gx = tf.x * W, gh = tf.h * (1 + b * 0.15);
+    const sway = Math.sin(t * 0.001 + tf.ph) * 0.25 + b * Math.sin(t * 0.004 + tf.ph) * 0.35;
+    ctx.strokeStyle = `rgba(${60 + tf.shade * 40}, ${110 + tf.shade * 50}, ${60 + tf.shade * 30}, 0.8)`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(gx, soilY + 4);
+    ctx.quadraticCurveTo(gx + sway * gh, soilY + 4 - gh * 0.6, gx + sway * gh + tf.lean * gh, soilY + 4 - gh);
+    ctx.stroke();
+  }
+}
+
+function drawRain(t) {
+  if (weatherBlend > 0.05) {
+    const want = Math.floor(weatherBlend * (W / 6));
+    while (drops.length < want) spawnDrop();
+    while (drops.length > want) drops.pop();
+  } else drops.length = 0;
+
+  ctx.strokeStyle = 'rgba(200, 220, 235, 0.55)';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  for (const d of drops) {
+    d.y += d.v; d.x += d.v * 0.08;
+    if (d.y > soilY + rand(0, H - soilY)) { d.y = -20; d.x = rand(-40, W + 40); }
+    ctx.moveTo(d.x, d.y);
+    ctx.lineTo(d.x - d.len * 0.12, d.y - d.len);
+  }
+  ctx.stroke();
+
+  // splashes on soil
+  if (weatherBlend > 0.3) {
+    ctx.fillStyle = 'rgba(210, 228, 238, 0.35)';
+    for (let i = 0; i < weatherBlend * 6; i++) {
+      const sx2 = rand(0, W), sy2 = soilY + rand(2, 12);
+      ctx.beginPath(); ctx.arc(sx2, sy2, rand(0.8, 2), 0, 6.29); ctx.fill();
+    }
+  }
+}
+
+function drawButterflies(t, b) {
+  if (b < 0.3 && butterflies.length < 5 && Math.random() < 0.004) spawnButterfly();
+  for (let i = butterflies.length - 1; i >= 0; i--) {
+    const bf = butterflies[i];
+    bf.t += 0.03;
+    bf.x += bf.vx + Math.sin(bf.t * 0.7) * 0.5;
+    bf.y += bf.vy + Math.cos(bf.t) * 0.4;
+    bf.wing = Math.sin(t * 0.02 + i) * 0.7;
+    if (b > 0.4 || bf.x < -30 || bf.x > W + 30 || bf.y < 20 || bf.y > soilY) { butterflies.splice(i, 1); continue; }
+    ctx.save();
+    ctx.translate(bf.x, bf.y);
+    ctx.rotate(Math.sin(bf.t * 0.5) * 0.2);
+    ctx.fillStyle = `hsla(${bf.hue}, 70%, 62%, 0.9)`;
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.scale(1 - Math.abs(bf.wing) * 0.85, 1);
+      ctx.beginPath();
+      ctx.ellipse(s * 5, -2, 4.5, 6.5, s * 0.5, 0, 6.29);
+      ctx.ellipse(s * 4, 4, 3.2, 4.2, s * 0.25, 0, 6.29);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = 'rgba(40, 30, 30, 0.9)';
+    ctx.fillRect(-0.8, -5, 1.6, 11);
+    ctx.restore();
+  }
+}
+
+function drawFireflies(t) {
+  for (const f of fireflies) {
+    f.t += 0.012 * f.sp;
+    const a = Math.max(0, Math.sin(f.t * 2.1)) * weatherBlend;
+    if (a < 0.03) continue;
+    const fx = f.x * W + Math.sin(f.t) * 22;
+    const fy = f.y * H + Math.cos(f.t * 1.4) * 16;
+    ctx.fillStyle = `rgba(255, 236, 150, ${a * 0.85})`;
+    ctx.beginPath(); ctx.arc(fx, fy, 2, 0, 6.29); ctx.fill();
+    ctx.fillStyle = `rgba(255, 236, 150, ${a * 0.18})`;
+    ctx.beginPath(); ctx.arc(fx, fy, 7, 0, 6.29); ctx.fill();
+  }
+}
+
+// ---- plant painters (g: 0..1 growth; sway animated by time) ----
+function stemPath(x, y, h, lean, sway, w) {
+  const tipX = x + lean * h + sway;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.quadraticCurveTo(x + (tipX - x) * 0.2, y - h * 0.6, tipX, y - h);
+  ctx.lineWidth = w;
+  ctx.stroke();
+  return { tipX, tipY: y - h };
+}
+
+function drawFlower(p, t, b) {
+  const h = p.maxH * ease(Math.min(p.g, 1));
+  const sway = Math.sin(t * 0.0011 + p.ph) * (2.5 + b * 4);
+  const y = soilY + 4;
+  ctx.strokeStyle = p.g > 0.25 ? '#4e7a48' : 'rgba(78,122,72,0.5)';
+  ctx.lineWidth = Math.max(1.5, h * 0.028);
+  const { tipX, tipY } = stemPath(p.x, y, h, p.lean, sway, ctx.lineWidth);
+
+  // leaves
+  if (p.g > 0.25) {
+    ctx.fillStyle = '#5d8b53';
+    for (const [side, ly] of [[-1, 0.35], [1, 0.55]]) {
+      const lw = h * 0.22 * Math.min(1, (p.g - 0.25) * 2);
+      ctx.beginPath();
+      ctx.ellipse(p.x + side * lw * 0.7, y - h * ly, lw, lw * 0.32, side * 0.6, 0, 6.29);
+      ctx.fill();
+    }
+  }
+  // bloom
+  if (p.g > 0.55) {
+    const bl = Math.min(1, (p.g - 0.55) * 2.4);
+    const r = h * 0.2 * bl;
+    const [hh, ss, ll] = p.hue;
+    ctx.fillStyle = `hsl(${hh}, ${ss}%, ${ll}%)`;
+    for (let i = 0; i < p.petals; i++) {
+      const a = (i / p.petals) * Math.PI * 2 + p.ph;
+      ctx.beginPath();
+      ctx.ellipse(tipX + Math.cos(a) * r * 0.75, tipY + Math.sin(a) * r * 0.75, r * 0.62, r * 0.38, a, 0, 6.29);
+      ctx.fill();
+    }
+    ctx.fillStyle = `hsl(${hh}, 60%, 32%)`;
+    ctx.beginPath(); ctx.arc(tipX, tipY, r * 0.32, 0, 6.29); ctx.fill();
+  }
+}
+
+function drawFern(p, t, b) {
+  const h = p.maxH * ease(Math.min(p.g, 1)) * 0.9;
+  const sway = Math.sin(t * 0.0009 + p.ph) * (1.5 + b * 3);
+  const fronds = 6;
+  for (let i = 0; i < fronds; i++) {
+    const spread = lerp(-0.75, 0.75, i / (fronds - 1));
+    const fh = h * (0.75 + 0.25 * Math.cos(spread * 1.2)) * Math.min(1, p.g * 1.4);
+    const fx = p.x, fy = soilY + 4;
+    const tipX = fx + spread * fh * 0.9 + sway;
+    const tipY = fy - fh * 0.85;
+    ctx.strokeStyle = `hsl(105, 32%, ${28 + i * 2}%)`;
+    ctx.lineWidth = Math.max(1, fh * 0.03);
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.quadraticCurveTo(fx + spread * fh * 0.3, fy - fh * 0.6, tipX, tipY);
+    ctx.stroke();
+    // leaflets
+    if (p.g > 0.3) {
+      ctx.fillStyle = `hsl(105, 35%, ${32 + i * 2}%)`;
+      const n = 5;
+      for (let j = 1; j <= n; j++) {
+        const q = j / (n + 1);
+        const lx = lerp(fx, tipX, q), lyy = lerp(fy, tipY, q);
+        const sz = fh * 0.1 * (1 - q * 0.5) * Math.min(1, (p.g - 0.3) * 2);
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.ellipse(lx + s * sz * 0.5, lyy - sz * 0.25, sz, sz * 0.32, s * 0.8 + spread, 0, 6.29);
+          ctx.fill();
+        }
+      }
+    }
+  }
+}
+
+function drawMushroom(p, t, b) {
+  const s = (p.maxH / H) * ease(Math.min(p.g, 1)) * H * 0.14;
+  const sway = 0;
+  const x = p.x, y = soilY + 4;
+  // stem
+  ctx.fillStyle = '#e9ddc4';
+  ctx.beginPath();
+  ctx.ellipse(x, y - s * 0.45, s * 0.16 + sway, s * 0.5, 0, 0, 6.29);
+  ctx.fill();
+  // cap
+  if (p.g > 0.35) {
+    const cap = Math.min(1, (p.g - 0.35) * 1.6);
+    ctx.fillStyle = '#c96f5a';
+    ctx.beginPath();
+    ctx.ellipse(x, y - s * 0.85, s * 0.55 * cap, s * 0.42 * cap, 0, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(244, 238, 220, 0.9)';
+    for (const [dx, dy, r] of [[-0.22, -0.95, 0.06], [0.1, -1.05, 0.075], [0.3, -0.85, 0.05]]) {
+      ctx.beginPath(); ctx.arc(x + dx * s * cap, y + dy * s * cap, r * s * cap * 8 * 0.125, 0, 6.29); ctx.fill();
+    }
+  }
+}
+
+function drawTree(p, t, b) {
+  const h = p.maxH * ease(Math.min(p.g, 1));
+  const sway = Math.sin(t * 0.0006 + p.ph) * (1.2 + b * 2.6);
+  const x = p.x, y = soilY + 4;
+  // trunk
+  ctx.strokeStyle = '#6d5138';
+  ctx.lineWidth = Math.max(2.5, h * 0.08);
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.quadraticCurveTo(x + sway * 0.4, y - h * 0.55, x + p.lean * h * 2 + sway, y - h * 0.8);
+  ctx.stroke();
+  if (p.g > 0.35) {
+    const cr = h * 0.42 * Math.min(1, (p.g - 0.35) * 1.4);
+    const cx2 = x + p.lean * h * 2 + sway, cy2 = y - h * 0.88;
+    const blobs = [[0, 0, 1], [-0.6, 0.25, 0.7], [0.55, 0.2, 0.75], [-0.15, -0.45, 0.65], [0.35, -0.3, 0.6]];
+    for (const [dx, dy, r] of blobs) {
+      ctx.fillStyle = `hsl(${105 + dx * 18}, 30%, ${30 + dy * -8}%)`;
+      ctx.beginPath();
+      ctx.arc(cx2 + dx * cr, cy2 + dy * cr, cr * r * 0.62, 0, 6.29);
+      ctx.fill();
+    }
+  }
+}
+
+function drawPlants(t, b) {
+  for (const p of plants) {
+    // rain waters, sun grows slowly; drought stalls
+    const rate = 0.000045 + b * 0.00018;
+    p.g = Math.min(1.05, p.g + rate);
+    switch (p.type) {
+      case 'tree': drawTree(p, t, b); break;
+      case 'fern': drawFern(p, t, b); break;
+      case 'mushroom': drawMushroom(p, t, b); break;
+      default: drawFlower(p, t, b);
+    }
+  }
+}
+
+// ---------- Loop ----------
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(50, t - last); last = t;
+  const b = weatherBlend;
+
+  drawSky(t);
+  drawFireflies(t);
+  drawSoil(t, b);
+  drawPlants(t, b);
+  drawButterflies(t, b);
+  drawRain(t);
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// a few welcome plants so the garden is never empty
+plant('tree', W * 0.14);
+plant('poppy', W * 0.32);
+plant('fern', W * 0.55);
+plant('tulip', W * 0.72);
+plants.forEach(p => { p.g = rand(0.5, 0.9); });
+})();
+</script>
+</body>
+</html>
