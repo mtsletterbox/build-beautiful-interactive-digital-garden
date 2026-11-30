@@ -61,6 +61,7 @@
   .weather button:hover { background: rgba(255,255,255,0.12); }
   .weather button:active { transform: scale(0.92); }
   .weather button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #garden:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
   .weather button.on { background: rgba(255, 217, 125, 0.28); border-color: rgba(255,217,125,0.5); }
 
   .seeds {
@@ -96,24 +97,29 @@
   }
   .hint.gone { opacity: 0; }
 
-  @media (max-width: 480px) {
+  @media (max-width: 520px) {
     .seed { width: 54px; }
     .seed span { font-size: 10px; }
     .title { top: 14px; left: 16px; }
+    .title h1 { font-size: 22px; }
+    .weather { top: 66px; right: 12px; }
+    .weather button { width: 42px; height: 42px; }
+    .hint { bottom: 132px; white-space: nowrap; }
   }
 </style>
 </head>
 <body>
-<canvas id="garden" aria-label="A digital garden. Tap the soil to plant."></canvas>
+<canvas id="garden" tabindex="0" aria-label="A digital garden. Click the soil to plant, or press the arrow keys to choose a spot and Enter to plant."></canvas>
 
 <div class="title">
   <h1>The Quiet Garden</h1>
   <p id="subtitle">a gentle place, growing slowly</p>
 </div>
 
-<div class="weather" role="group" aria-label="Weather">
-  <button id="btn-sun" class="on" title="Sunny" aria-label="Sunny weather">&#9728;&#65039;</button>
-  <button id="btn-rain" title="Rain" aria-label="Rainy weather">&#127783;&#65039;</button>
+<div class="weather" role="group" aria-label="Scene controls">
+  <button id="btn-sun" class="on" aria-pressed="true" title="Sunny" aria-label="Sunny weather">&#9728;&#65039;</button>
+  <button id="btn-rain" aria-pressed="false" title="Rain" aria-label="Rainy weather">&#127783;&#65039;</button>
+  <button id="btn-pause" aria-pressed="false" title="Pause" aria-label="Pause motion"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="2" width="3.5" height="12" rx="1"/><rect x="9.5" y="2" width="3.5" height="12" rx="1"/></svg></button>
 </div>
 
 <div class="hint" id="hint">tap the soil to plant a seed</div>
@@ -125,6 +131,7 @@
 const canvas = document.getElementById('garden');
 const ctx = canvas.getContext('2d');
 let W = 0, H = 0, DPR = 1, soilY = 0;
+let paused = false, rafId = null, last = performance.now(), caretX = null, ready = false;
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -133,6 +140,7 @@ function resize() {
   canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   soilY = H * 0.74;
+  if (ready && paused) drawScene(last);
 }
 window.addEventListener('resize', resize);
 resize();
@@ -152,7 +160,10 @@ function setWeather(w) {
   weatherTarget = w;
   btnSun.classList.toggle('on', w === 'sun');
   btnRain.classList.toggle('on', w === 'rain');
+  btnSun.setAttribute('aria-pressed', String(w === 'sun'));
+  btnRain.setAttribute('aria-pressed', String(w === 'rain'));
   subtitle.textContent = w === 'rain' ? 'soft rain, drinking deeply' : 'warm light, slow growth';
+  requestRepaint();
 }
 btnSun.addEventListener('click', () => setWeather('sun'));
 btnRain.addEventListener('click', () => setWeather('rain'));
@@ -220,10 +231,13 @@ function makePlant(type, x) {
   return p;
 }
 
-function plant(type, x) {
+function plant(type, x, interactive = true) {
   if (plants.length > 160) plants.shift();
   plants.push(makePlant(type, x));
-  document.getElementById('hint').classList.add('gone');
+  if (interactive) {
+    document.getElementById('hint').classList.add('gone');
+    requestRepaint();
+  }
 }
 
 // ---------- Seed palette ----------
@@ -241,11 +255,16 @@ for (const [key, t] of Object.entries(TYPES)) {
   const b = document.createElement('button');
   b.className = 'seed' + (key === selected ? ' on' : '');
   b.innerHTML = ICONS[key] + `<span>${t.name}</span>`;
-  b.setAttribute('aria-label', t.name + ' seed');
+  b.setAttribute('aria-label', t.name);
+  b.setAttribute('aria-pressed', String(key === selected));
   b.addEventListener('click', () => {
     selected = key;
-    seedbar.querySelectorAll('.seed').forEach(s => s.classList.remove('on'));
+    seedbar.querySelectorAll('.seed').forEach(s => {
+      s.classList.remove('on');
+      s.setAttribute('aria-pressed', 'false');
+    });
     b.classList.add('on');
+    b.setAttribute('aria-pressed', 'true');
   });
   seedbar.appendChild(b);
 }
@@ -258,6 +277,23 @@ function plantAt(clientX, clientY) {
   plant(selected, x + rand(-4, 4));
 }
 canvas.addEventListener('pointerdown', e => plantAt(e.clientX, e.clientY));
+
+// keyboard: arrows pick a spot on the soil, Enter/Space plants
+canvas.addEventListener('focus', () => { if (caretX == null) caretX = W * 0.5; requestRepaint(); });
+canvas.addEventListener('blur', () => { caretX = null; requestRepaint(); });
+canvas.addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    const step = Math.max(12, W * 0.03);
+    const from = caretX == null ? W * 0.5 : caretX;
+    caretX = Math.max(14, Math.min(W - 14, from + (e.key === 'ArrowLeft' ? -step : step)));
+    requestRepaint();
+  } else if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    if (caretX == null) caretX = W * 0.5;
+    plant(selected, caretX + rand(-4, 4));
+  }
+});
 
 // ---------- Drawing ----------
 function drawSky(t) {
@@ -563,28 +599,72 @@ function drawPlants(t, b) {
 }
 
 // ---------- Loop ----------
-let last = performance.now();
-function frame(t) {
-  const dt = Math.min(50, t - last); last = t;
-  const b = weatherBlend;
+const btnPause = document.getElementById('btn-pause');
+const PAUSE_ICON = btnPause.innerHTML;
+const PLAY_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>';
 
+function drawCaret() {
+  if (caretX == null) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(244, 241, 232, 0.75)';
+  ctx.setLineDash([3, 5]);
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(caretX, soilY + 2);
+  ctx.lineTo(caretX, H - 10);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawScene(t) {
+  const b = weatherBlend;
   drawSky(t);
   drawFireflies(t);
   drawSoil(t, b);
   drawPlants(t, b);
   drawButterflies(t, b);
   drawRain(t);
-
-  requestAnimationFrame(frame);
+  drawCaret();
 }
-requestAnimationFrame(frame);
+
+function frame(t) {
+  last = t;
+  drawScene(t);
+  rafId = requestAnimationFrame(frame);
+}
+
+function requestRepaint() {
+  if (paused) drawScene(last);
+}
+
+function setPaused(p) {
+  paused = p;
+  btnPause.setAttribute('aria-pressed', String(p));
+  btnPause.setAttribute('aria-label', p ? 'Resume motion' : 'Pause motion');
+  btnPause.title = p ? 'Resume' : 'Pause';
+  btnPause.classList.toggle('on', p);
+  btnPause.innerHTML = p ? PLAY_ICON : PAUSE_ICON;
+  if (p) {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = null;
+    drawScene(last);
+  } else if (rafId === null) {
+    rafId = requestAnimationFrame(frame);
+  }
+}
+btnPause.addEventListener('click', () => setPaused(!paused));
 
 // a few welcome plants so the garden is never empty
-plant('tree', W * 0.14);
-plant('poppy', W * 0.32);
-plant('fern', W * 0.55);
-plant('tulip', W * 0.72);
+plant('tree', W * 0.14, false);
+plant('poppy', W * 0.32, false);
+plant('fern', W * 0.55, false);
+plant('tulip', W * 0.72, false);
 plants.forEach(p => { p.g = rand(0.5, 0.9); });
+
+ready = true;
+last = performance.now();
+if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) setPaused(true);
+else rafId = requestAnimationFrame(frame);
 })();
 </script>
 </body>
